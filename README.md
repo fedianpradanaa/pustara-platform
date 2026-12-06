@@ -70,11 +70,13 @@ Kode referensi client harus cocok dengan `noref` perusahaan bertipe distributor 
 
 ## Mapping buku dan PO
 
-Admin platform dapat membuat mapping melalui **Data > Mapping Buku ke Client**. Client harus sudah disetujui; buku yang ditarik atau sedang direvisi tidak dapat dipilih. Nomor PO dibuat otomatis, tanggal PO mengikuti tanggal saat mapping dibuat, dan setiap buku memiliki jumlah copy.
+PO dapat berasal dari file PO pembelian klien atau dibuat admin melalui **Data > Mapping Buku ke Client**. PO dari file memakai nomor dari klien; saat membuat mapping, admin dapat mengisi nomor baru atau menggunakan nomor otomatis `MAP-<UUID>`. Untuk menambahkan buku ke PO yang sudah ada, pilih PO tersebut di form mapping atau gunakan **Edit PO** pada Data PO.
 
-PO pembelian langsung berstatus Approved dan baru muncul di supplier setelah admin memilih **Approve Supplier** pada Data PO. Persentase supplier diisi admin (lebih dari 0 sampai 100). PO hibah langsung dikirim ke supplier dengan harga detail nol dan tidak memerlukan pelunasan. PO hibah lama yang masih menunggu persetujuan juga langsung dikirim saat disetujui; hibah lama yang sudah berstatus Approved dapat dikirim melalui **Kirim Hibah**. Data PO historis tidak diubah otomatis.
+Setelah approval internal dan mapping selesai, PO menunggu di status 2. Admin harus memilih **Approve Supplier** atau **Kirim Hibah** pada Data PO untuk membuat laporan supplier dan mengubah status menjadi 3. Hibah menggunakan harga nol dan tidak memerlukan pelunasan.
 
-Migrasi flag buku harus dijalankan pada database deployment sebelum memakai fitur ini. Untuk integrasi aplikasi client, katalog penjualan baru harus memeriksa `tbook.is_available = 1` dan `tbook.is_editing = 0`, sementara akses baca buku yang sudah dimiliki tetap berdasarkan mapping, tanpa menyaring kedua flag tersebut.
+Satu PO dapat memuat buku hibah dan penjualan. Perubahan buku penjualan memerlukan approval ulang; mapping lama tetap aktif sampai approval selesai. Jika PO sudah tampil, laporan supplier ditarik dan perlu dikirim kembali setelah revisi disetujui. PO yang sudah memiliki catatan pembayaran tidak dapat diedit. Lihat [panduan alur PO dan mapping](docs/po-workflow.md) untuk sumber nomor PO, status, approval, dan batasan edit.
+
+Migrasi flag buku dan migrasi PO campuran harus dijalankan pada database deployment sebelum memakai fitur ini. Untuk integrasi aplikasi client, katalog penjualan baru harus memeriksa `tbook.is_available = 1` dan `tbook.is_editing = 0`, sementara akses baca buku yang sudah dimiliki tetap berdasarkan mapping, tanpa menyaring kedua flag tersebut.
 
 ## About Laravel
 

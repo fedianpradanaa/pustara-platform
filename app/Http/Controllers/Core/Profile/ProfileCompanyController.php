@@ -672,6 +672,7 @@ class ProfileCompanyController extends Controller
                             'a.book_id as book_id',
                             'a.qty as qty',
                             'a.sellprice as sellprice',
+                            'a.po_type as detail_type',
                             'c.status as status',
                             'c.payment_image as payment_image'
                         )
@@ -693,7 +694,7 @@ class ProfileCompanyController extends Controller
                             'c.supplier_name as supplier_name',
                             'a.po_number as po_number',
                             'a.po_date as po_date',
-                            'a.po_type as po_type',
+                            DB::raw("CASE WHEN MAX(CASE WHEN COALESCE(c.detail_type, a.po_type) = '1' THEN 1 ELSE 0 END) = 1 THEN '1' ELSE '2' END as po_type"),
                             DB::raw('sum(c.sellprice * c.qty) as po_amount'),
                             'a.po_discount as po_discount',
                             'a.persentase_supplier as persentase_supplier',
@@ -726,11 +727,11 @@ class ProfileCompanyController extends Controller
                         ->get();
 
                     $paid = $purchase->filter(function ($item) {
-                        return $item->status == 4;
+                        return $item->po_type == '1' && $item->status == 4;
                     });
 
                     $notPaid = $purchase->filter(function ($item) {
-                        return $item->status == 3;
+                        return $item->po_type == '1' && $item->status == 3;
                     });
 
                     $queries = DB::getQueryLog();

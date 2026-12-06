@@ -68,6 +68,7 @@ class UploadPaidOffController extends Controller
                     'a.book_id as book_id',
                     'a.qty as qty',
                     'a.sellprice as sellprice',
+                    'a.po_type as detail_type',
                     'c.status as status',
                     'c.payment_image as payment_image'
                 )
@@ -89,7 +90,7 @@ class UploadPaidOffController extends Controller
                     'c.supplier_name as supplier_name',
                     'a.po_number as po_number',
                     'a.po_date as po_date',
-                    'a.po_type as po_type',
+                    DB::raw("CASE WHEN MAX(CASE WHEN COALESCE(c.detail_type, a.po_type) = '1' THEN 1 ELSE 0 END) = 1 THEN '1' ELSE '2' END as po_type"),
                     DB::raw('sum(c.sellprice * c.qty) as po_amount'),
                     'a.po_discount as po_discount',
                     'a.persentase_supplier as persentase_supplier',
@@ -157,71 +158,55 @@ class UploadPaidOffController extends Controller
     {
         abort_unless((string) $request->user()->role === '0', 403);
         $validated = $request->validated();
-        $request->validate(['client_id' => 'required|string', 'po_number' => 'required|string', 'po_date' => 'required|date']);
-        $order = DB::table('tpo_header')->where('client_id', $validated['client_id'])
-            ->where('po_number', $validated['po_number'])->where('po_date', $validated['po_date'])->first();
-        abort_unless($order, 404, 'PO tidak ditemukan.');
-        abort_if((string) $order->po_type === '2', 409, 'PO hibah tidak memerlukan pelunasan.');
-
-        $logs = new Logs(Arr::last(explode("\\", get_class())) . 'Log');
-        $logs->write(__FUNCTION__, 'START');
-
-        $result['status'] = 200;
-        $result['message'] = '';
+        $request->validate(['client_id' => 'required|string', 'supplier_id' => 'required|string', 'po_number' => 'required|string', 'po_date' => 'required|date']);
+        $savedPath = null;
         try {
-            DB::enableQueryLog();
-
-            $inv_folder = storage_path('app/public/images/invoice');
-
-            if (!File::exists($inv_folder)) {
-                File::makeDirectory($inv_folder, 0777, true);
-            }
-            
-            if ($request->hasFile('file_images')) {
-                try {
-                    $images = $request->file('file_images')->getClientOriginalName();
-                    $extension = $request->file('file_images')->getClientOriginalExtension();
-                    $images_name = request()->client_id . '-' . request()->supplier_id . '-' . request()->po_number . '-' . request()->po_date . '.' . $extension;
-                    $request->file('file_images')->move(public_path('/storage/images/invoice'), $images_name);
-
-                    $validated['file_images'] = '/storage/images/invoice/'. $images_name;
-                } catch (Throwable $th) {
-                    $logs->write("ERROR", $th->getMessage());
+            DB::transaction(function () use ($validated, $request, &$savedPath) {
+                $order = DB::table('tpo_header')->where('client_id', $validated['client_id'])
+                    ->where('po_number', $validated['po_number'])->where('po_date', $validated['po_date'])->lockForUpdate()->first();
+                abort_unless($order, 404, 'PO tidak ditemukan.');
+                abort_unless((string) $order->status === '3', 409, 'PO belum dikirim ke supplier.');
+                $hasSales = DB::table('tpo_detail as detail')->join('tbook as book', 'book.book_id', '=', 'detail.book_id')
+                    ->where('detail.client_id', $order->client_id)->where('detail.po_number', $order->po_number)
+                    ->where('detail.po_date', $order->po_date)->where('book.supplier_id', $validated['supplier_id'])
+                    ->where(function ($query) use ($order) {
+                        $query->where('detail.po_type', '1');
+                        if ((string) $order->po_type === '1') {
+                            $query->orWhereNull('detail.po_type');
+                        }
+                    })->exists();
+                abort_unless($hasSales, 409, 'Supplier tidak memiliki buku penjualan pada PO ini.');
+                $paid = DB::table('tpo_paid_off')->where('client_id', $order->client_id)
+                    ->where('supplier_id', $validated['supplier_id'])->where('po_number', $order->po_number)
+                    ->where('po_date', $order->po_date)->lockForUpdate()->first();
+                abort_unless($paid, 409, 'Laporan supplier tidak ditemukan.');
+                abort_if((string) $paid->status !== '' || (string) $paid->payment_image !== '', 409, 'Pembayaran supplier sudah tercatat.');
+                $inv_folder = storage_path('app/public/images/invoice');
+                if (!File::exists($inv_folder)) {
+                    File::makeDirectory($inv_folder, 0777, true);
                 }
+                $extension = $request->file('file_images')->getClientOriginalExtension();
+                $images_name = Str::uuid()->toString().'.'.$extension;
+                $request->file('file_images')->move(public_path('/storage/images/invoice'), $images_name);
+                $savedPath = public_path('/storage/images/invoice/'.$images_name);
+                DB::table('tpo_paid_off')
+                    ->where('client_id', $order->client_id)
+                    ->where('supplier_id', $validated['supplier_id'])
+                    ->where('po_number', $order->po_number)
+                    ->where('po_date', $order->po_date)
+                    ->update([
+                        'status' => '4',
+                        'payment_image' => '/storage/images/invoice/'.$images_name,
+                    ]);
+            });
+        } catch (Throwable $exception) {
+            if ($savedPath !== null && File::exists($savedPath) && !File::delete($savedPath)) {
+                Log::error('Gagal menghapus bukti pembayaran setelah transaksi gagal.', ['path' => $savedPath]);
             }
-
-            $data = (object)$validated;
-
-            $created = DB::table('tpo_paid_off')
-                ->where('client_id', $data->client_id)
-                ->where('supplier_id', $data->supplier_id)
-                ->where('po_number', $data->po_number)
-                ->where('po_date', $data->po_date)
-                ->update([
-                    'status' => '4',
-                    'payment_image' => $data->file_images
-                ]);
-
-            if ($created) {
-                $logs->write("INFO", "Successfully upload bukti pembayaran");
-
-                $result['status'] = 201;
-                $result['message'] = "Successfully upload bukti pembayaran.";
-            }
-
-            $queries = DB::getQueryLog();
-            for ($q = 0; $q < count($queries); $q++) {
-                $logs->write('BINDING', '[' . implode(', ', $queries[$q]['bindings']) . ']');
-                $logs->write('SQL', $queries[$q]['query']);
-            }
-        } catch (Throwable $th) {
-            $logs->write("ERROR", $th->getMessage());
-
-            $result['message'] = "Failed upload bukti pembayaran.<br>" . $th->getMessage();
+            throw $exception;
         }
-        $logs->write(__FUNCTION__, "STOP\r\n");
 
-        return response()->json($result['message'], $result['status']);
+        return response()->json('Successfully upload bukti pembayaran.', 201);
     }
 
     /**

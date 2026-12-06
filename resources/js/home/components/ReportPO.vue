@@ -288,6 +288,7 @@
                                                             <th class="whitespace-nowrap px-4 py-2 font-semibold text-gray-900">ISBN / EISBN</th>
                                                             <th class="whitespace-nowrap px-4 py-2 font-semibold text-gray-900">PENULIS</th>
                                                             <th class="whitespace-nowrap px-4 py-2 font-semibold text-gray-900">PENERBIT</th>
+                                                            <th class="whitespace-nowrap px-4 py-2 font-semibold text-gray-900">TIPE BUKU</th>
                                                             <th class="whitespace-nowrap px-4 py-2 font-semibold text-gray-900">QTY</th>
                                                             <th class="whitespace-nowrap px-4 py-2 font-semibold text-gray-900">HARGA</th>
                                                             <th class="whitespace-nowrap px-4 py-2 font-semibold text-gray-900">NETTO ({{ header_detail.po_type == '1' ? header_detail.persentase_supplier : 0 }}%)</th>
@@ -305,6 +306,7 @@
                                                             <td class="px-4 py-2 text-left text-gray-700">{{ row.isbn }}</td>
                                                             <td class="px-4 py-2 text-left text-gray-700">{{ row.writer }}</td>
                                                             <td class="px-4 py-2 text-left text-gray-700">{{ row.publisher_desc }}</td>
+                                                            <td class="px-4 py-2 text-left text-gray-700">{{ row.po_type == '2' ? 'Hibah' : 'Penjualan' }}</td>
                                                             <td class="whitespace-nowrap px-4 py-2 text-right text-gray-700">{{ row.qty }}</td>
                                                             <td class="whitespace-nowrap px-4 py-2 text-right text-gray-700">{{ header_detail.po_type == '1' ? row.sellprice : 0 }}</td>
                                                             <td class="whitespace-nowrap px-4 py-2 text-right text-gray-700">{{ header_detail.po_type == '1' ? row.nett : 0 }}</td>

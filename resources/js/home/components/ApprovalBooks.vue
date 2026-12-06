@@ -302,6 +302,14 @@
                                             <ErrorMessage name="book_id" class="mt-1 block text-xs text-red-600 dark:text-red-500" />
                                         </div>
                                         <div class="col-span-6">
+                                            <label for="cover_file" class="mb-2 block text-sm font-medium text-gray-700">Cover Buku (JPG/JPEG, maks. 10 MB)</label>
+                                            <img v-if="form.cover_url" :src="form.cover_url" class="mb-3 h-40 rounded border object-contain" alt="Cover saat ini" />
+                                            <Field id="cover_file" name="cover_file" type="file" accept=".jpg,.jpeg,image/jpeg" class="block w-full cursor-pointer rounded border border-gray-300 bg-white text-sm text-gray-500 file:mr-4 file:cursor-pointer file:border-0 file:bg-gray-100 file:px-4 file:py-3 file:text-gray-600" @change="onCoverChange" />
+                                            <p v-if="form.field.cover_file" class="mt-1 text-xs text-gray-500">{{ form.field.cover_file.name }}</p>
+                                            <ErrorMessage name="cover_file" class="mt-1 block text-xs text-red-600 dark:text-red-500" />
+                                            <p class="mt-1 text-xs text-gray-500">Kosongkan jika cover tidak perlu diganti.</p>
+                                        </div>
+                                        <div class="col-span-6">
                                             <label for="title" class="relative block rounded-md border shadow-sm focus-within:border-blue-600 focus-within:ring-1 focus-within:ring-blue-600" :class="errors.title ? 'border-red-500' : 'border-gray-200'">
                                                 <Field type="text" id="title" class="peer w-full border-none bg-transparent placeholder-transparent focus:border-transparent focus:outline-none focus:ring-0" placeholder="Judul" name="title" v-model="form.field.title" />
 
@@ -574,9 +582,11 @@ export default {
                 data: true,
                 edit: false,
                 submitted: false,
+                cover_url: '',
 
                 field: {
                     book_id: '',
+                    cover_file: null,
                     isbn: '',
                     eisbn: '',
                     title: '',
@@ -769,7 +779,9 @@ export default {
         },
 
         clearForm() {
+            this.form.cover_url = ''
             this.form.field.book_id = ''
+            this.form.field.cover_file = null
             this.form.field.isbn = ''
             this.form.field.eisbn = ''
             this.form.field.title = ''
@@ -792,8 +804,10 @@ export default {
         edit(row) {
             this.form.data = false
             this.form.edit = true
+            this.form.cover_url = row.path_cover || ''
 
             this.form.field.book_id = row.book_id
+            this.form.field.cover_file = null
             this.form.field.isbn = row.isbn
             this.form.field.eisbn = row.eisbn
             this.form.field.title = row.title
@@ -814,6 +828,10 @@ export default {
 
             this.getCategory(row.supplier_id)
             this.getPublisher(row.supplier_id)
+        },
+
+        onCoverChange(event) {
+            this.form.field.cover_file = event.target.files[0] || null
         },
 
         async viewFile(file) {
@@ -941,8 +959,23 @@ export default {
 
                         let loader = this.$loading.show()
                         if (this.form.edit) {
+                            const formData = new FormData()
+                            Object.keys(this.form.field).forEach((key) => {
+                                const value = this.form.field[key]
+                                if (key === 'cover_file') {
+                                    if (value) formData.append(key, value)
+                                } else {
+                                    formData.append(key, value ?? '')
+                                }
+                            })
+                            formData.append('_method', 'PUT')
+
                             window.axios
-                                .put('/transactions/approval-books/' + this.form.field.book_id + '?menu=' + this.$route.name, this.form.field)
+                                .post('/transactions/approval-books/' + this.form.field.book_id + '?menu=' + this.$route.name, formData, {
+                                    headers: {
+                                        'Content-Type': 'multipart/form-data',
+                                    },
+                                })
                                 .then((response) => {
                                     this.cancel()
                                     loader.hide()
@@ -952,7 +985,9 @@ export default {
                                     this.form.submitted = false
                                     loader.hide()
 
-                                    this.$refs.form.setErrors(e.response.data.errors)
+                                    if (e.response && e.response.data && e.response.data.errors) {
+                                        this.$refs.form.setErrors(e.response.data.errors)
+                                    }
                                     if (e.response && e.response.data && e.response.data.message) {
                                         this.$notyf.error(e.response.data.message)
                                     } else {

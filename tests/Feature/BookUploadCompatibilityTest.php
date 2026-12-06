@@ -76,6 +76,7 @@ class BookUploadCompatibilityTest extends TestCase
             $table->string('type');
         });
         (require database_path('migrations/2024_12_19_233132_create_tpo_paid_off_table.php'))->up();
+        (require database_path('migrations/2026_12_05_000001_add_mixed_po_revisions.php'))->up();
         Schema::create('tpublisher', function (Blueprint $table) {
             $table->string('id');
             $table->string('client_id');
@@ -303,7 +304,7 @@ class BookUploadCompatibilityTest extends TestCase
         $this->getJson('/report/po-report')->assertOk()->assertJsonCount(0, 'data');
     }
 
-    public function test_grants_are_mapped_and_sent_at_zero_price_in_new_and_existing_po_flows(): void
+    public function test_grants_wait_for_supplier_send_action_in_new_and_existing_po_flows(): void
     {
         DB::table('tclient')->insert(['client_id' => 'client', 'company_id' => 'distributor', 'instansi_name' => 'Client']);
         DB::table('tcompany')->insert(['id' => 'supplier', 'name' => 'Supplier', 'type' => '3']);
@@ -313,14 +314,22 @@ class BookUploadCompatibilityTest extends TestCase
             'client_id' => 'client', 'po_type' => '2', 'books' => [['book_id' => 'book', 'qty' => 3]],
         ])->assertCreated();
         $number = $response->json('po_number');
-        $this->assertEquals('3', DB::table('tpo_header')->where('po_number', $number)->value('status'));
+        $this->assertEquals('2', DB::table('tpo_header')->where('po_number', $number)->value('status'));
         $this->assertEquals(0, DB::table('tpo_detail')->where('po_number', $number)->value('sellprice'));
         $this->assertTrue(DB::table('tmapping_book')->where('po_number', $number)->exists());
+        $this->assertFalse(DB::table('tpo_paid_off')->where('po_number', $number)->exists());
+        $this->putJson('/transactions/po-upload/3', [
+            'client_id' => 'client', 'po_number' => $number, 'po_date' => now('Asia/Jakarta')->toDateString(),
+        ])->assertStatus(201);
+        $this->assertEquals('3', DB::table('tpo_header')->where('po_number', $number)->value('status'));
         $this->assertTrue(DB::table('tpo_paid_off')->where('po_number', $number)->exists());
 
         DB::table('tpo_header')->insert(['client_id' => 'client', 'po_number' => 'legacy', 'po_date' => '2025-01-01', 'po_type' => '2', 'status' => '1']);
         DB::table('tpo_detail')->insert(['client_id' => 'client', 'po_number' => 'legacy', 'po_date' => '2025-01-01', 'book_id' => 'book', 'qty' => 1, 'sellprice' => 1250]);
         $this->putJson('/transactions/po-upload/2', ['client_id' => 'client', 'po_number' => 'legacy', 'po_date' => '2025-01-01'])->assertStatus(201);
+        $this->assertEquals('2', DB::table('tpo_header')->where('po_number', 'legacy')->value('status'));
+        $this->assertFalse(DB::table('tpo_paid_off')->where('po_number', 'legacy')->exists());
+        $this->putJson('/transactions/po-upload/3', ['client_id' => 'client', 'po_number' => 'legacy', 'po_date' => '2025-01-01'])->assertStatus(201);
         $this->assertEquals('3', DB::table('tpo_header')->where('po_number', 'legacy')->value('status'));
         $this->assertEquals(0, DB::table('tpo_detail')->where('po_number', 'legacy')->value('sellprice'));
         $this->assertTrue(DB::table('tmapping_book')->where('po_number', 'legacy')->exists());
@@ -337,6 +346,244 @@ class BookUploadCompatibilityTest extends TestCase
         ])->assertStatus(409);
         $this->actingAs(new User(['role' => 1, 'client_id' => 'supplier']));
         $this->getJson('/report/po-report')->assertOk()->assertJsonCount(3, 'data');
+    }
+
+    public function test_review_cover_can_be_replaced_from_the_existing_edit_form(): void
+    {
+        DB::table('tbook_draft')->insert([
+            'book_id' => 'cover-book',
+            'supplier_id' => 'supplier',
+            'isbn' => 'isbn',
+            'eisbn' => 'eisbn',
+            'title' => 'Cover Test',
+            'writer' => 'Writer',
+            'publisher_id' => 'publisher',
+            'size' => 1,
+            'year' => '2026',
+            'volume' => 1,
+            'edition' => 1,
+            'page' => 10,
+            'sinopsis' => 'Synopsis',
+            'sellprice' => 10,
+            'rentprice' => 5,
+            'retailprice' => 15,
+            'city' => 'Jakarta',
+            'category_id' => 'category',
+            'age' => 12,
+            'filename' => 'cover-book.gns',
+            'cover' => 'cover-book.jpg',
+            'status' => '2',
+        ]);
+        Storage::disk('public')->put('covers_draft/cover-book.jpg', 'old-cover');
+        Storage::disk('local')->put('books_draft/cover-book.gns', encrypt('book-file'));
+
+        $this->withoutMiddleware()->actingAs(new User(['role' => 0, 'email' => 'admin@example.test']))
+            ->post('/transactions/approval-books/cover-book', [
+                '_method' => 'PUT',
+                'book_id' => 'cover-book',
+                'isbn' => 'isbn',
+                'eisbn' => 'eisbn',
+                'title' => 'Cover Test',
+                'writer' => 'Writer',
+                'publisher_id' => 'publisher',
+                'size' => 1,
+                'year' => '2026',
+                'volume' => 1,
+                'edition' => 1,
+                'page' => 10,
+                'sinopsis' => 'Synopsis',
+                'sellprice' => 10,
+                'rentprice' => 5,
+                'retailprice' => 15,
+                'city' => 'Jakarta',
+                'category_id' => 'category',
+                'age' => 12,
+                'cover_file' => UploadedFile::fake()->image('replacement.jpg', 300, 450),
+            ])->assertStatus(201)->assertSeeText('Successfully Update.');
+
+        $newCover = DB::table('tbook_draft')->where('book_id', 'cover-book')->value('cover');
+        $this->assertNotSame('cover-book.jpg', $newCover);
+        $this->assertSame('2', DB::table('tbook_draft')->where('book_id', 'cover-book')->value('status'));
+        Storage::disk('public')->assertExists('covers_draft/'.$newCover);
+        Storage::disk('public')->assertMissing('covers_draft/cover-book.jpg');
+
+        $this->post('/transactions/approval-books', ['book_id' => 'cover-book'])
+            ->assertStatus(201);
+        $this->assertSame('3', DB::table('tbook_draft')->where('book_id', 'cover-book')->value('status'));
+        Storage::disk('public')->assertExists('covers/'.$newCover);
+    }
+
+    public function test_editing_a_mapped_po_updates_details_and_mapping_and_hides_supplier_report(): void
+    {
+        DB::table('tclient')->insert(['client_id' => 'client', 'company_id' => 'distributor', 'instansi_name' => 'Client']);
+        DB::table('tcompany')->insert(['id' => 'supplier', 'name' => 'Supplier', 'type' => '3']);
+        DB::table('tbook')->insert([
+            ['book_id' => 'old-book', 'supplier_id' => 'supplier', 'title' => 'Old', 'sellprice' => 100, 'is_available' => false, 'is_editing' => false],
+            ['book_id' => 'new-book', 'supplier_id' => 'supplier', 'title' => 'New', 'sellprice' => 200, 'is_available' => true, 'is_editing' => false],
+        ]);
+        DB::table('tpo_header')->insert([
+            'client_id' => 'client', 'po_number' => 'gift-po', 'po_date' => '2026-01-01',
+            'po_type' => '2', 'po_amount' => 0, 'po_discount' => 0, 'persentase_supplier' => 0,
+            'distributor_id' => 'distributor', 'status' => '3',
+        ]);
+        DB::table('tpo_detail')->insert([
+            'client_id' => 'client', 'po_number' => 'gift-po', 'po_date' => '2026-01-01',
+            'book_id' => 'old-book', 'qty' => 2, 'sellprice' => 0,
+        ]);
+        DB::table('tmapping_book')->insert([
+            'client_id' => 'client', 'po_number' => 'gift-po', 'book_id' => 'old-book', 'copy' => 2,
+        ]);
+        DB::table('tpo_paid_off')->insert([
+            'supplier_id' => 'supplier', 'client_id' => 'client', 'po_number' => 'gift-po',
+            'po_date' => '2026-01-01', 'status' => '', 'payment_image' => '',
+        ]);
+
+        $this->withoutMiddleware()->actingAs(new User(['role' => 0, 'email' => 'admin@example.test']));
+        $this->getJson('/transactions/book-mapping')->assertOk()->assertJsonCount(1, 'orders');
+        $this->getJson('/transactions/book-mapping/order?client_id=client&po_number=gift-po&po_date=2026-01-01')
+            ->assertOk()->assertJsonCount(1, 'books')->assertJsonPath('order.po_number', 'gift-po');
+        $this->putJson('/transactions/book-mapping/order', [
+                'client_id' => 'client',
+                'po_number' => 'gift-po',
+                'po_date' => '2026-01-01',
+                'books' => [
+                    ['book_id' => 'old-book', 'qty' => 3],
+                    ['book_id' => 'new-book', 'qty' => 1],
+                ],
+            ])->assertOk()->assertJsonPath('message', 'PO dan mapping buku berhasil diperbarui. Status PO kembali menunggu pengiriman ke supplier.');
+
+        $this->assertSame('2', DB::table('tpo_header')->where('po_number', 'gift-po')->value('status'));
+        $this->assertSame(2, DB::table('tpo_detail')->where('po_number', 'gift-po')->count());
+        $this->assertSame(3, DB::table('tpo_detail')->where('po_number', 'gift-po')->where('book_id', 'old-book')->value('qty'));
+        $this->assertSame(1, DB::table('tmapping_book')->where('po_number', 'gift-po')->where('book_id', 'new-book')->value('copy'));
+        $this->assertSame(2, DB::table('tmapping_book')->where('po_number', 'gift-po')->count());
+        $this->assertSame(0, DB::table('tpo_paid_off')->where('po_number', 'gift-po')->count());
+        $this->putJson('/transactions/book-mapping/order', [
+            'client_id' => 'client', 'po_number' => 'gift-po', 'po_date' => '2026-01-01', 'persentase_supplier' => 70,
+            'books' => [
+                ['book_id' => 'old-book', 'qty' => 3, 'po_type' => '1'],
+                ['book_id' => 'new-book', 'qty' => 1, 'po_type' => '2'],
+            ],
+        ])->assertStatus(409);
+        $this->assertSame(0, DB::table('tpo_revision')->count());
+    }
+
+    public function test_mapped_po_cannot_be_edited_after_supplier_payment_is_recorded(): void
+    {
+        DB::table('tclient')->insert(['client_id' => 'client', 'company_id' => 'distributor', 'instansi_name' => 'Client']);
+        DB::table('tcompany')->insert(['id' => 'supplier', 'name' => 'Supplier', 'type' => '3']);
+        DB::table('tbook')->insert(['book_id' => 'book', 'supplier_id' => 'supplier', 'title' => 'Book', 'sellprice' => 100, 'is_available' => true, 'is_editing' => false]);
+        DB::table('tpo_header')->insert([
+            'client_id' => 'client', 'po_number' => 'paid-po', 'po_date' => '2026-01-01',
+            'po_type' => '1', 'po_amount' => 100, 'po_discount' => 0, 'persentase_supplier' => 100,
+            'distributor_id' => 'distributor', 'status' => '3',
+        ]);
+        DB::table('tpo_detail')->insert([
+            'client_id' => 'client', 'po_number' => 'paid-po', 'po_date' => '2026-01-01',
+            'book_id' => 'book', 'qty' => 1, 'sellprice' => 100,
+        ]);
+        DB::table('tmapping_book')->insert([
+            'client_id' => 'client', 'po_number' => 'paid-po', 'book_id' => 'book', 'copy' => 1,
+        ]);
+        DB::table('tpo_paid_off')->insert([
+            'supplier_id' => 'supplier', 'client_id' => 'client', 'po_number' => 'paid-po',
+            'po_date' => '2026-01-01', 'status' => '1', 'payment_image' => 'receipt.jpg',
+        ]);
+
+        $this->withoutMiddleware()->actingAs(new User(['role' => 0, 'email' => 'admin@example.test']))
+            ->putJson('/transactions/book-mapping/order', [
+                'client_id' => 'client',
+                'po_number' => 'paid-po',
+                'po_date' => '2026-01-01',
+                'persentase_supplier' => 100,
+                'books' => [['book_id' => 'book', 'qty' => 2]],
+            ])->assertStatus(409)->assertJsonPath('message', 'PO tidak dapat diedit karena supplier sudah mencatat pembayaran.');
+
+        $this->assertSame('3', DB::table('tpo_header')->where('po_number', 'paid-po')->value('status'));
+        $this->assertSame(1, DB::table('tpo_detail')->where('po_number', 'paid-po')->value('qty'));
+        $this->assertSame(1, DB::table('tmapping_book')->where('po_number', 'paid-po')->value('copy'));
+    }
+
+    public function test_sales_addition_to_grant_waits_for_approval_without_changing_active_mapping(): void
+    {
+        DB::table('tclient')->insert(['client_id' => 'client', 'company_id' => 'distributor', 'instansi_name' => 'Client']);
+        DB::table('tcompany')->insert([
+            ['id' => 'supplier', 'name' => 'Supplier', 'type' => '1'],
+            ['id' => 'sales-supplier', 'name' => 'Sales Supplier', 'type' => '1'],
+        ]);
+        foreach (range(1, 5) as $i) {
+            DB::table('tbook')->insert(['book_id' => "book-$i", 'supplier_id' => $i <= 3 ? 'supplier' : 'sales-supplier', 'title' => "Book $i", 'sellprice' => 100]);
+        }
+        $this->withoutMiddleware()->actingAs(new User(['role' => 0, 'email' => 'admin@example.test']));
+        $this->postJson('/transactions/book-mapping', [
+            'client_id' => 'client', 'po_number' => 'MAP-001', 'po_type' => '2',
+            'books' => array_map(fn ($i) => ['book_id' => "book-$i", 'qty' => 1], range(1, 3)),
+        ])->assertCreated()->assertJsonPath('po_number', 'MAP-001');
+        $this->postJson('/transactions/book-mapping', [
+            'client_id' => 'client', 'po_number' => 'MAP-001', 'po_type' => '2',
+            'books' => [['book_id' => 'book-1', 'qty' => 1]],
+        ])->assertStatus(409);
+        $date = now('Asia/Jakarta')->toDateString();
+        $key = ['client_id' => 'client', 'po_number' => 'MAP-001', 'po_date' => $date];
+        $this->putJson('/transactions/po-upload/3', $key)->assertStatus(201);
+        $items = array_map(fn ($i) => ['book_id' => "book-$i", 'qty' => 1, 'po_type' => $i <= 3 ? '2' : '1'], range(1, 5));
+        $this->putJson('/transactions/book-mapping/order', $key + ['persentase_supplier' => 70, 'books' => $items])->assertOk();
+        $this->assertSame('1', DB::table('tpo_header')->where('po_number', 'MAP-001')->value('status'));
+        $this->assertSame(3, DB::table('tmapping_book')->where('po_number', 'MAP-001')->count());
+        $this->assertSame(3, DB::table('tpo_detail')->where('po_number', 'MAP-001')->count());
+        $this->assertSame(0, DB::table('tpo_paid_off')->where('po_number', 'MAP-001')->count());
+        $this->getJson('/transactions/po-upload')->assertOk()->assertJsonFragment(['po_number' => 'MAP-001', 'pending_revision' => 1]);
+        $this->getJson('/transactions/po-upload/x?param=detail-po&client=client&ponumber=MAP-001&podate='.$date)
+            ->assertOk()->assertJsonCount(5)->assertJsonFragment(['po_type' => '1', 'book_id' => 'book-4']);
+        $sheet = new Spreadsheet();
+        $sheet->getActiveSheet()->setTitle('DATA 01');
+        foreach (['B1' => 'client', 'B2' => 'MAP-001', 'B3' => $date, 'B4' => '70', 'A8' => 'book-4', 'B8' => '1'] as $cell => $value) {
+            $sheet->getActiveSheet()->setCellValue($cell, $value);
+        }
+        File::ensureDirectoryExists($this->diskRoot);
+        $path = $this->diskRoot.DIRECTORY_SEPARATOR.'revision.xlsx';
+        (new Xlsx($sheet))->save($path);
+        $request = Request::create('/', 'POST', [], [], ['file_master' => new UploadedFile($path, 'revision.xlsx', null, null, true)]);
+        $this->assertSame(409, app(UploadPurchaseOrderController::class)->uploadExcel($request)->getStatusCode());
+        $this->assertSame(3, DB::table('tmapping_book')->where('po_number', 'MAP-001')->count());
+        $this->putJson('/transactions/po-upload/2', $key)->assertStatus(201);
+        $this->assertSame(5, DB::table('tmapping_book')->where('po_number', 'MAP-001')->count());
+        $this->assertSame('2', DB::table('tpo_header')->where('po_number', 'MAP-001')->value('status'));
+        $this->assertEquals(0, DB::table('tpo_detail')->where('po_number', 'MAP-001')->where('book_id', 'book-1')->value('sellprice'));
+        $this->assertEquals(100, DB::table('tpo_detail')->where('po_number', 'MAP-001')->where('book_id', 'book-4')->value('sellprice'));
+        $this->assertEquals(70, DB::table('tpo_header')->where('po_number', 'MAP-001')->value('persentase_supplier'));
+        $this->assertSame(0, DB::table('tpo_revision')->count());
+        $this->putJson('/transactions/po-upload/3', $key)->assertStatus(201);
+        $this->actingAs(new User(['role' => 1, 'client_id' => 'supplier']));
+        $this->getJson('/report/po-report')->assertOk()->assertJsonPath('data.0.po_type', '2');
+        $this->actingAs(new User(['role' => 1, 'client_id' => 'sales-supplier']));
+        $this->getJson('/report/po-report')->assertOk()->assertJsonPath('data.0.po_type', '1');
+        $this->actingAs(new User(['role' => 0, 'email' => 'admin@example.test']));
+        $this->postJson('/transactions/po-paid', $key + [
+            'supplier_id' => 'supplier', 'file_images' => UploadedFile::fake()->create('payment.jpg', 10, 'image/jpeg'),
+        ])->assertStatus(409);
+        $items[3]['qty'] = 2;
+        $this->putJson('/transactions/book-mapping/order', $key + ['persentase_supplier' => 70, 'books' => $items])->assertOk();
+        $this->assertEquals(1, DB::table('tmapping_book')->where('po_number', 'MAP-001')->where('book_id', 'book-4')->value('copy'));
+        $this->putJson('/transactions/po-upload/2', $key)->assertStatus(201);
+        $this->assertEquals(2, DB::table('tmapping_book')->where('po_number', 'MAP-001')->where('book_id', 'book-4')->value('copy'));
+        $this->putJson('/transactions/po-upload/3', $key)->assertStatus(201);
+        $oldPublic = app()->publicPath();
+        $oldStorage = app()->storagePath();
+        try {
+            app()->usePublicPath($this->diskRoot.DIRECTORY_SEPARATOR.'web');
+            app()->useStoragePath($this->diskRoot.DIRECTORY_SEPARATOR.'storage');
+            File::ensureDirectoryExists(public_path('storage/images/invoice'));
+            $this->postJson('/transactions/po-paid', $key + [
+                'supplier_id' => 'sales-supplier', 'file_images' => UploadedFile::fake()->create('payment.jpg', 10, 'image/jpeg'),
+            ])->assertStatus(201);
+            $this->putJson('/transactions/book-mapping/order', $key + [
+                'persentase_supplier' => 70, 'books' => $items,
+            ])->assertStatus(409);
+        } finally {
+            app()->usePublicPath($oldPublic);
+            app()->useStoragePath($oldStorage);
+        }
     }
 
     public function test_mapping_is_admin_only_and_unavailable_books_cannot_be_mapped(): void
@@ -361,5 +608,88 @@ class BookUploadCompatibilityTest extends TestCase
         }
         $this->assertSame(0, DB::table('tpo_header')->count());
         $this->assertSame(0, DB::table('tmapping_book')->count());
+    }
+
+    public function test_manual_po_number_with_slashes_can_be_withdrawn(): void
+    {
+        DB::table('tclient')->insert(['client_id' => 'client', 'company_id' => 'distributor']);
+        DB::table('tcompany')->insert(['id' => 'supplier', 'name' => 'Supplier', 'type' => '1']);
+        DB::table('tbook')->insert(['book_id' => 'book', 'supplier_id' => 'supplier', 'sellprice' => 100]);
+        $this->withoutMiddleware()->actingAs(new User(['role' => 0, 'email' => 'admin@example.test']));
+        $this->postJson('/transactions/book-mapping', [
+            'client_id' => 'client', 'po_number' => '001/PO/2026', 'po_type' => '1', 'persentase_supplier' => 70,
+            'books' => [['book_id' => 'book', 'qty' => 1]],
+        ])->assertCreated()->assertJsonPath('po_number', '001/PO/2026');
+        $query = http_build_query(['client_id' => 'client', 'po_number' => '001/PO/2026', 'po_date' => now('Asia/Jakarta')->toDateString()]);
+        $this->deleteJson('/transactions/po-upload/withdraw?'.$query)->assertOk();
+        $this->assertEquals('5', DB::table('tpo_header')->where('po_number', '001/PO/2026')->value('status'));
+        $this->assertFalse(DB::table('tmapping_book')->where('po_number', '001/PO/2026')->exists());
+    }
+
+    public function test_excel_upload_can_create_and_replace_an_open_po_but_not_another_clients_number(): void
+    {
+        DB::table('tclient')->insert([
+            ['client_id' => 'client', 'company_id' => 'distributor'],
+            ['client_id' => 'other', 'company_id' => 'distributor'],
+        ]);
+        DB::table('tbook')->insert([
+            ['book_id' => 'first', 'supplier_id' => 'supplier', 'sellprice' => 100],
+            ['book_id' => 'second', 'supplier_id' => 'supplier', 'sellprice' => 200],
+        ]);
+        $this->actingAs(new User(['role' => 0, 'email' => 'admin@example.test']));
+        File::ensureDirectoryExists($this->diskRoot);
+        $path = $this->diskRoot.DIRECTORY_SEPARATOR.'upload.xlsx';
+        $sheet = new Spreadsheet();
+        $sheet->getActiveSheet()->setTitle('DATA 01');
+        foreach (['B1' => 'client', 'B2' => 'PO-1', 'B3' => '2026-01-01', 'B4' => '70', 'A8' => 'first', 'B8' => '1'] as $cell => $value) {
+            $sheet->getActiveSheet()->setCellValue($cell, $value);
+        }
+        foreach ([['client', 'first', 201], ['client', 'second', 201], ['other', 'first', 409]] as [$client, $book, $expected]) {
+            $sheet->getActiveSheet()->setCellValue('B1', $client)->setCellValue('A8', $book);
+            (new Xlsx($sheet))->save($path);
+            $request = Request::create('/', 'POST', [], [], ['file_master' => new UploadedFile($path, 'upload.xlsx', null, null, true)]);
+            $this->assertSame($expected, app(UploadPurchaseOrderController::class)->uploadExcel($request)->getStatusCode());
+        }
+        $this->assertSame('second', DB::table('tpo_detail')->where('po_number', 'PO-1')->value('book_id'));
+        $this->assertSame('client', DB::table('tpo_header')->where('po_number', 'PO-1')->value('client_id'));
+    }
+
+    public function test_grant_addition_to_sales_po_does_not_change_its_approved_sale(): void
+    {
+        DB::table('tclient')->insert(['client_id' => 'client', 'company_id' => 'distributor']);
+        DB::table('tcompany')->insert(['id' => 'supplier', 'name' => 'Supplier', 'type' => '1']);
+        DB::table('tbook')->insert([
+            ['book_id' => 'sale', 'supplier_id' => 'supplier', 'sellprice' => 100],
+            ['book_id' => 'gift', 'supplier_id' => 'supplier', 'sellprice' => 200],
+        ]);
+        $this->withoutMiddleware()->actingAs(new User(['role' => 0, 'email' => 'admin@example.test']));
+        $number = $this->postJson('/transactions/book-mapping', [
+            'client_id' => 'client', 'po_type' => '1', 'persentase_supplier' => 70,
+            'books' => [['book_id' => 'sale', 'qty' => 1]],
+        ])->assertCreated()->json('po_number');
+        DB::table('tbook')->where('book_id', 'sale')->update(['sellprice' => 500]);
+        $this->putJson('/transactions/book-mapping/order', [
+            'client_id' => 'client', 'po_number' => $number, 'po_date' => now('Asia/Jakarta')->toDateString(),
+            'persentase_supplier' => 70, 'books' => [
+                ['book_id' => 'sale', 'qty' => 1, 'po_type' => '1'],
+                ['book_id' => 'gift', 'qty' => 1, 'po_type' => '2'],
+            ],
+        ])->assertOk();
+        $this->assertSame('2', DB::table('tpo_header')->where('po_number', $number)->value('status'));
+        $this->assertEquals(100, DB::table('tpo_detail')->where('po_number', $number)->where('book_id', 'sale')->value('sellprice'));
+        $this->assertEquals(0, DB::table('tpo_detail')->where('po_number', $number)->where('book_id', 'gift')->value('sellprice'));
+        $this->assertSame(2, DB::table('tmapping_book')->where('po_number', $number)->count());
+        $this->assertSame(0, DB::table('tpo_revision')->count());
+    }
+
+    public function test_mixed_po_migration_refuses_data_losing_rollback(): void
+    {
+        DB::table('tpo_detail')->insert([
+            'client_id' => 'client', 'po_number' => 'po', 'po_date' => '2026-01-01',
+            'book_id' => 'book', 'qty' => 1, 'po_type' => '2',
+        ]);
+        $migration = require database_path('migrations/2026_12_05_000001_add_mixed_po_revisions.php');
+        $this->expectException(\RuntimeException::class);
+        $migration->down();
     }
 }

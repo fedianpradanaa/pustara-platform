@@ -149,7 +149,7 @@
                                                                 </svg>
                                                                 <p class="whitespace-nowrap text-sm">Hibah</p>
                                                             </span>
-                                                            <a v-if="row['status'] == '0' || row['status'] == '1'" href="javascript:void(0);" class="inline-flex items-center justify-center rounded-md bg-emerald-100 px-2.5 py-0.5 text-emerald-700" @click="getType(row)">
+                                                            <a v-if="(row['status'] == '0' || row['status'] == '1') && !Number(row.pending_revision)" href="javascript:void(0);" class="inline-flex items-center justify-center rounded-md bg-emerald-100 px-2.5 py-0.5 text-emerald-700" @click="getType(row)">
                                                                 <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="-ms-1 me-1.5 size-4">
                                                                     <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 12c0-1.232-.046-2.453-.138-3.662a4.006 4.006 0 0 0-3.7-3.7 48.678 48.678 0 0 0-7.324 0 4.006 4.006 0 0 0-3.7 3.7c-.017.22-.032.441-.046.662M19.5 12l3-3m-3 3-3-3m-12 3c0 1.232.046 2.453.138 3.662a4.006 4.006 0 0 0 3.7 3.7 48.656 48.656 0 0 0 7.324 0 4.006 4.006 0 0 0 3.7-3.7c.017-.22.032-.441.046-.662M4.5 12l3 3m-3-3-3 3" />
                                                                 </svg>
@@ -177,7 +177,7 @@
                                                             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="-ms-1 me-1.5 size-4">
                                                                 <path stroke-linecap="round" stroke-linejoin="round" d="m11.25 11.25.041-.02a.75.75 0 0 1 1.063.852l-.708 2.836a.75.75 0 0 0 1.063.853l.041-.021M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9-3.75h.008v.008H12V8.25Z" />
                                                             </svg>
-                                                            <p class="whitespace-nowrap text-sm">{{ user.role == 2 ? 'Butuh Approval Supplier' : 'Open' }}</p>
+                                                            <p class="whitespace-nowrap text-sm">{{ Number(row.pending_revision) ? 'Revisi menunggu approval' : (user.role == 2 ? 'Butuh Approval Supplier' : 'Open') }}</p>
                                                         </span>
                                                         <span v-if="row['status'] == '2'" class="inline-flex items-center justify-center rounded-md bg-amber-100 px-2.5 py-0.5 text-amber-700">
                                                             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="-ms-1 me-1.5 size-4">
@@ -209,7 +209,8 @@
                                                     <td class="whitespace-nowrap border-b border-gray-200 px-4 py-2 text-right">{{ row['po_type'] == '1' ? row['persentase_supplier'] : 0 }} %</td>
                                                     <td class="flex justify-start gap-2 whitespace-nowrap border-gray-200 px-4 py-2">
                                                         <a href="javascript:void(0);" class="download-link inline-block rounded border border-emerald-600 bg-emerald-600 px-3 py-1 text-sm font-medium text-white hover:bg-transparent hover:text-emerald-600 focus:outline-none focus:ring active:text-emerald-500" @click="getDetail(row)">Detail</a>
-                                                        <a href="javascript:void(0);" class="download-link inline-block rounded border border-emerald-600 bg-emerald-600 px-3 py-1 text-sm font-medium text-white hover:bg-transparent hover:text-emerald-600 focus:outline-none focus:ring active:text-emerald-500" @click="getDetailSupplier(row)">Detail Supplier</a>
+                                                        <a v-if="!Number(row.pending_revision)" href="javascript:void(0);" class="download-link inline-block rounded border border-emerald-600 bg-emerald-600 px-3 py-1 text-sm font-medium text-white hover:bg-transparent hover:text-emerald-600 focus:outline-none focus:ring active:text-emerald-500" @click="getDetailSupplier(row)">Detail Supplier</a>
+                                                        <a v-if="user.role == 0 && ['2', '3'].includes(String(row['status']))" href="javascript:void(0);" class="download-link inline-block rounded border border-indigo-600 bg-indigo-600 px-3 py-1 text-sm font-medium text-white hover:bg-transparent hover:text-indigo-600 focus:outline-none focus:ring active:text-indigo-500" @click="editMapping(row)">Edit PO</a>
                                                         <a v-if="row['status'] == '0' && user.role == 2" href="javascript:void(0);" class="download-link inline-block w-36 rounded border border-sky-600 bg-sky-600 px-3 py-1 text-center text-sm font-medium text-white hover:bg-transparent hover:text-sky-600 focus:outline-none focus:ring active:text-sky-500" @click="sendSupplier(row, '1')">Approve Distributor</a>
                                                         <a v-if="row['status'] == '0' && user.role == 0" href="javascript:void(0);" class="download-link inline-block w-36 rounded border border-sky-600 bg-sky-600 px-3 py-1 text-center text-sm font-medium text-white hover:bg-transparent hover:text-sky-600 focus:outline-none focus:ring active:text-sky-500" @click="approvePo(row)">Setujui PO</a>
                                                         <a v-if="row['status'] == '1' && user.role == 0" href="javascript:void(0);" class="download-link inline-block w-36 rounded border border-sky-600 bg-sky-600 px-3 py-1 text-center text-sm font-medium text-white hover:bg-transparent hover:text-sky-600 focus:outline-none focus:ring active:text-sky-500" @click="sendSupplier(row, '2')">Approve Client</a>
@@ -321,6 +322,7 @@
                                 <div class="sm:flex sm:items-start">
                                     <div class="mt-3 h-full max-h-[40rem] w-full overflow-auto text-center sm:mt-0 sm:max-h-[30rem] sm:text-left">
                                         <DialogTitle as="h3" class="text-base font-semibold text-gray-900">Detail PO : {{ header_detail.po_number }}</DialogTitle>
+                                        <p v-if="Number(header_detail.pending_revision)" class="mt-2 text-sm text-amber-700">Revisi yang akan disetujui; mapping lama masih aktif. Nilai pada daftar PO adalah nilai sebelum revisi.</p>
                                         <div class="mt-2">
                                             <div class="overflow-auto rounded-lg border border-gray-200">
                                                 <table class="min-w-full divide-y-2 divide-gray-200 bg-white text-sm">
@@ -331,9 +333,10 @@
                                                             <th class="whitespace-nowrap px-4 py-2 font-semibold text-gray-900">ISBN / EISBN</th>
                                                             <th class="whitespace-nowrap px-4 py-2 font-semibold text-gray-900">PENULIS</th>
                                                             <th class="whitespace-nowrap px-4 py-2 font-semibold text-gray-900">PENERBIT</th>
+                                                            <th class="whitespace-nowrap px-4 py-2 font-semibold text-gray-900">TIPE BUKU</th>
                                                             <th class="whitespace-nowrap px-4 py-2 font-semibold text-gray-900">QTY</th>
                                                             <th class="whitespace-nowrap px-4 py-2 font-semibold text-gray-900">HARGA</th>
-                                                            <th class="whitespace-nowrap px-4 py-2 font-semibold text-gray-900">NETTO ({{ header_detail.po_type == '1' ? header_detail.persentase_supplier : 0 }}%)</th>
+                                                            <th class="whitespace-nowrap px-4 py-2 font-semibold text-gray-900">NETTO ({{ header_detail.persentase_supplier }}%)</th>
                                                             <th class="whitespace-nowrap px-4 py-2 font-semibold text-gray-900">TOTAL HARGA</th>
                                                             <th class="whitespace-nowrap px-4 py-2 font-semibold text-gray-900">TOTAL NETTO</th>
                                                         </tr>
@@ -348,11 +351,12 @@
                                                             <td class="px-4 py-2 text-left text-gray-700">{{ row.isbn }}</td>
                                                             <td class="px-4 py-2 text-left text-gray-700">{{ row.writer }}</td>
                                                             <td class="px-4 py-2 text-left text-gray-700">{{ row.publisher_desc }}</td>
+                                                            <td class="px-4 py-2 text-left text-gray-700">{{ row.po_type == '2' ? 'Hibah' : 'Penjualan' }}</td>
                                                             <td class="whitespace-nowrap px-4 py-2 text-right text-gray-700">{{ row.qty }}</td>
-                                                            <td class="whitespace-nowrap px-4 py-2 text-right text-gray-700">{{ header_detail.po_type == '1' ? row.sellprice : 0 }}</td>
-                                                            <td class="whitespace-nowrap px-4 py-2 text-right text-gray-700">{{ header_detail.po_type == '1' ? row.nett : 0 }}</td>
-                                                            <td class="whitespace-nowrap px-4 py-2 text-right text-gray-700">{{ header_detail.po_type == '1' ? row.total_gross : 0 }}</td>
-                                                            <td class="whitespace-nowrap px-4 py-2 text-right text-gray-700">{{ header_detail.po_type == '1' ? row.total_nett : 0 }}</td>
+                                                            <td class="whitespace-nowrap px-4 py-2 text-right text-gray-700">{{ row.po_type == '2' ? 0 : row.sellprice }}</td>
+                                                            <td class="whitespace-nowrap px-4 py-2 text-right text-gray-700">{{ row.po_type == '2' ? 0 : row.nett }}</td>
+                                                            <td class="whitespace-nowrap px-4 py-2 text-right text-gray-700">{{ row.po_type == '2' ? 0 : row.total_gross }}</td>
+                                                            <td class="whitespace-nowrap px-4 py-2 text-right text-gray-700">{{ row.po_type == '2' ? 0 : row.total_nett }}</td>
                                                         </tr>
                                                     </tbody>
                                                 </table>
@@ -669,7 +673,7 @@ export default {
                 })
                 .then((response) => {
                     this.detail = response.data
-                    this.header_detail = row
+                    this.header_detail = { ...row, persentase_supplier: Number(row.pending_revision) && response.data.length ? response.data[0].revision_percentage : row.persentase_supplier }
                     this.open = true
                 })
                 .catch((e) => {
@@ -698,6 +702,21 @@ export default {
                 .catch((e) => {
                     console.error(e)
                 })
+        },
+
+        editMapping(row) {
+            if (String(row.status) === '3' && !window.confirm('PO akan ditarik dari laporan supplier dan kembali ke antrean pengiriman setelah perubahan disimpan. Lanjutkan edit?')) {
+                return
+            }
+
+            this.$router.push({
+                name: 'mapping_buku',
+                query: {
+                    client_id: row.client_id,
+                    po_number: row.po_number,
+                    po_date: row.po_date,
+                },
+            })
         },
 
         getDistributor(row) {
@@ -930,7 +949,7 @@ export default {
                 let loader = this.$loading.show()
 
                 window.axios
-                    .delete('/transactions/po-upload/' + row.po_number + '|' + row.client_id + '|' + row.po_date + '?menu=' + this.$route.name)
+                    .delete('/transactions/po-upload/withdraw', { params: { po_number: row.po_number, client_id: row.client_id, po_date: row.po_date, menu: this.$route.name } })
                     .then((response) => {
                         loader.hide()
                         this.form.submitted = false

@@ -131,6 +131,7 @@ class UploadPODetailDataExport implements WithCustomStartCell, WithEvents
                         'a.book_id as book_id',
                         'a.qty as qty',
                         'a.sellprice as sellprice',
+                        'a.po_type as detail_type',
                         'c.status as status',
                         'c.payment_image as payment_image'
                     )
@@ -152,7 +153,7 @@ class UploadPODetailDataExport implements WithCustomStartCell, WithEvents
                         'c.supplier_name as supplier_name',
                         'a.po_number as po_number',
                         'a.po_date as po_date',
-                        'a.po_type as po_type',
+                        DB::raw("CASE WHEN MAX(CASE WHEN COALESCE(c.detail_type, a.po_type) = '1' THEN 1 ELSE 0 END) = 1 THEN '1' ELSE '2' END as po_type"),
                         DB::raw('sum(c.sellprice * c.qty) as po_amount'),
                         'a.po_discount as po_discount',
                         'a.persentase_supplier as persentase_supplier',
@@ -196,7 +197,7 @@ class UploadPODetailDataExport implements WithCustomStartCell, WithEvents
                 $total_nett = 0;
                 foreach ($data as $i => $value) {
                     $nett = ($value->persentase_supplier != 0) ? $value->po_amount * ($value->persentase_supplier / 100) : $value->po_amount;
-                    $status = $value->status == '4' ? 'Lunas' : 'Belum Lunas';
+                    $status = $value->po_type == '2' ? 'Hibah dikirim' : ($value->status == '4' ? 'Lunas' : 'Belum Lunas');
 
                     $event->sheet->styleCells('D'. $row_cell, [
                         'alignment' => [

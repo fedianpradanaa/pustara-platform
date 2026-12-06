@@ -518,20 +518,36 @@ class ApprovalBooksController extends Controller
     public function update(ApprovalBooksUpdateRequest $request, string $id): JsonResponse
     {
         abort_unless((int) $request->user()->role === 0, 403);
-        $validated = $request->validated();
+        abort_unless($id === $request->book_id, 404);
+        $request->validate([
+            'cover_file' => ['nullable', 'image', 'mimes:jpg,jpeg', 'max:10240'],
+        ], [], [
+            'cover_file' => 'Cover Buku',
+        ]);
+        $coverFile = $request->file('cover_file');
         
         $logs = new Logs(Arr::last(explode("\\", get_class())) . 'Log');
         $logs->write(__FUNCTION__, 'START');
 
         $result['status'] = 200;
         $result['message'] = '';
+        $newCover = null;
+        $oldCover = null;
+        $committed = false;
         try {
             DB::enableQueryLog();
 
-            $update = DB::table('tbook_draft')
-                ->where('book_id', $request->book_id)
-                ->where('status', '2')
-                ->update([
+            $update = DB::transaction(function () use ($request, $coverFile, &$newCover, &$oldCover) {
+                $draft = DB::table('tbook_draft')
+                    ->where('book_id', $request->book_id)
+                    ->lockForUpdate()
+                    ->first();
+
+                if (!$draft || (string) $draft->status !== '2') {
+                    return false;
+                }
+
+                $updates = [
                     'isbn' => $request->isbn,
                     'eisbn' => $request->eisbn,
                     'title' => $request->title,
@@ -551,13 +567,44 @@ class ApprovalBooksController extends Controller
                     'age' => $request->age,
                     'updatedate' => Carbon::now('Asia/Jakarta'),
                     'updateby' => auth()->user()->email
-                ]);
+                ];
+
+                if ($coverFile) {
+                    $newCover = Str::uuid()->toString().'.jpg';
+                    if (!Storage::disk('public')->putFileAs('covers_draft', $coverFile, $newCover)) {
+                        throw new \RuntimeException('Failed to store the replacement cover.');
+                    }
+
+                    $oldCover = $draft->cover;
+                    $updates['cover'] = $newCover;
+                }
+
+                DB::table('tbook_draft')
+                    ->where('book_id', $request->book_id)
+                    ->where('status', '2')
+                    ->update($updates);
+
+                return true;
+            });
+            $committed = (bool) $update;
             
             if ($update) {
+                if ($oldCover && !DB::table('tbook_draft')->where('cover', $oldCover)->exists()) {
+                    foreach (['tmp/covers_tmp/', 'covers_draft/'] as $directory) {
+                        $oldPath = $directory.$oldCover;
+                        if (Storage::disk('public')->exists($oldPath) && !Storage::disk('public')->delete($oldPath)) {
+                            $logs->write('ERROR', 'Failed to remove replaced cover '.$oldPath);
+                        }
+                    }
+                }
+
                 $logs->write("INFO", "Successfully Update");
 
                 $result['status'] = 201;
                 $result['message'] = "Successfully Update.";
+            } else {
+                $result['status'] = 409;
+                $result['message'] = "Buku tidak lagi berstatus review.";
             }
 
             $queries = DB::getQueryLog();
@@ -566,8 +613,14 @@ class ApprovalBooksController extends Controller
                 $logs->write('SQL', $queries[$q]['query']);
             }
         } catch (Throwable $th) {
+            if (!$committed && $newCover && Storage::disk('public')->exists('covers_draft/'.$newCover)
+                && !Storage::disk('public')->delete('covers_draft/'.$newCover)) {
+                $logs->write('ERROR', 'Failed to remove unreferenced replacement cover '.$newCover);
+            }
+
             $logs->write("ERROR", $th->getMessage());
 
+            $result['status'] = 500;
             $result['message'] = "Failed Update.<br>" . $th->getMessage();
         }
 

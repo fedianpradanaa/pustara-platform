@@ -74,6 +74,10 @@ class UploadPurchaseOrderController extends Controller
                     'a.distributor_id as distributor_id',
                     'd.name as distributor_name',
                 )
+                ->selectSub(DB::table('tpo_revision as revision')->selectRaw('count(*)')
+                    ->whereColumn('revision.client_id', 'a.client_id')
+                    ->whereColumn('revision.po_number', 'a.po_number')
+                    ->whereColumn('revision.po_date', 'a.po_date'), 'pending_revision')
                 ->join('tclient as b', function($join) {
 					$join->on('a.client_id', '=', 'b.client_id');
 				})
@@ -165,6 +169,12 @@ class UploadPurchaseOrderController extends Controller
                 ->where('po_number', $request->params['po_number'])
                 ->where('po_date', $request->params['po_date'])
                 ->whereIn('status', ['0', '1'])
+                ->whereNotExists(function ($query) {
+                    $query->selectRaw('1')->from('tpo_revision as revision')
+                        ->whereColumn('revision.client_id', 'tpo_header.client_id')
+                        ->whereColumn('revision.po_number', 'tpo_header.po_number')
+                        ->whereColumn('revision.po_date', 'tpo_header.po_date');
+                })
                 ->when((string) $request->user()->role === '2', function ($query) use ($request) {
                     $query->where('distributor_id', $request->user()->client_id);
                 })
@@ -214,6 +224,38 @@ class UploadPurchaseOrderController extends Controller
                     $podate = request()->podate ?? '';
                     $client = request()->client ?? '';
 
+                    $revision = DB::table('tpo_revision')->where('client_id', $client)
+                        ->where('po_number', $ponumber)->where('po_date', $podate)->first();
+                    if ($revision) {
+                        $items = collect(json_decode($revision->details, true, 512, JSON_THROW_ON_ERROR))->keyBy('book_id');
+                        $books = DB::table('tbook as book')
+                            ->join('tcompany as supplier', 'book.supplier_id', '=', 'supplier.id')
+                            ->leftJoin('tpublisher as publisher', function ($join) {
+                                $join->on('book.supplier_id', '=', 'publisher.client_id')
+                                    ->on('book.publisher_id', '=', 'publisher.id');
+                            })->whereIn('book.book_id', $items->keys()->all())
+                            ->when($supplier !== '', fn ($query) => $query->where('book.supplier_id', $supplier))
+                            ->get(['book.*', 'supplier.name as supplier_name', 'publisher.description as publisher_desc']);
+                        abort_if($supplier === '' && $books->count() !== $items->count(), 409, 'Buku dalam revisi PO tidak ditemukan.');
+                        return response()->json($books->map(function ($book) use ($items, $revision) {
+                            $item = $items[$book->book_id];
+                            $price = $item['sellprice'];
+                            $nett = $price * $revision->persentase_supplier / 100;
+                            return [
+                                'cover' => file_exists(public_path('storage/covers/'.$book->cover)) ? 'storage/covers/'.$book->cover : '',
+                                'book_id' => $book->book_id, 'book_name' => $book->title,
+                                'supplier_id' => $book->supplier_id, 'supplier_name' => $book->supplier_name,
+                                'qty' => $item['qty'], 'po_type' => $item['po_type'],
+                                'sellprice' => number_format($price, 0, 2), 'nett' => number_format($nett, 0, 2),
+                                'total_gross' => number_format($price * $item['qty'], 0, 2),
+                                'total_nett' => number_format($nett * $item['qty'], 0, 2),
+                                'isbn' => $book->isbn, 'writer' => $book->writer,
+                                'publisher_id' => $book->publisher_id, 'publisher_desc' => $book->publisher_desc,
+                                'revision_percentage' => $revision->persentase_supplier,
+                            ];
+                        })->values());
+                    }
+
                     $tbook = DB::table('tbook as a')->sharedLock()
                         ->select(
                             'a.*',
@@ -240,6 +282,7 @@ class UploadPurchaseOrderController extends Controller
                             'c.title as book_name',
                             'b.qty as qty',
                             'b.sellprice as sellprice',
+                            DB::raw('COALESCE(b.po_type, a.po_type) as detail_type'),
                             'c.cover as cover',
                             'c.isbn as isbn',
                             'c.writer as writer',
@@ -293,6 +336,7 @@ class UploadPurchaseOrderController extends Controller
                                 'book_id' => $value->book_id,
                                 'book_name' => $value->book_name,
                                 'qty' => $value->qty,
+                                'po_type' => $value->detail_type,
                                 'sellprice' => number_format($value->sellprice, 0, 2),
                                 'isbn' => $value->isbn,
                                 'writer' => $value->writer,
@@ -519,12 +563,15 @@ class UploadPurchaseOrderController extends Controller
                     && (string) $order->status === '0', 403);
             } elseif ($id === '2') {
                 abort_unless(in_array((string) $order->status, ['0', '1'], true), 409, 'PO tidak menunggu persetujuan.');
-                app(PurchaseOrderWorkflow::class)->mapBooks($order);
-                if ((string) $order->po_type === '2') {
-                    DB::table('tpo_detail')->where('client_id', $order->client_id)
-                        ->where('po_number', $order->po_number)->where('po_date', $order->po_date)
-                        ->update(['sellprice' => 0]);
-                    app(PurchaseOrderWorkflow::class)->sendToSuppliers($order, $request->user()->email);
+                $revision = DB::table('tpo_revision')->where('client_id', $order->client_id)
+                    ->where('po_number', $order->po_number)->where('po_date', $order->po_date)
+                    ->lockForUpdate()->first();
+                if ($revision) {
+                    app(PurchaseOrderWorkflow::class)->applyRevision($order, $revision);
+                    $order = DB::table('tpo_header')->where('client_id', $order->client_id)
+                        ->where('po_number', $order->po_number)->where('po_date', $order->po_date)->first();
+                } else {
+                    app(PurchaseOrderWorkflow::class)->mapBooks($order);
                 }
             } else {
                 abort_unless((string) $order->status === '2', 409, 'PO belum disetujui atau sudah dikirim.');
@@ -535,7 +582,7 @@ class UploadPurchaseOrderController extends Controller
                 }
                 app(PurchaseOrderWorkflow::class)->sendToSuppliers($order, $request->user()->email);
             }
-            $updates = ['status' => $id === '2' && (string) $order->po_type === '2' ? '3' : $id];
+            $updates = ['status' => $id];
             if ($id !== '1' && (string) $order->po_type === '2') {
                 $updates += ['po_amount' => 0, 'po_discount' => 0, 'persentase_supplier' => 0];
             }
@@ -553,12 +600,18 @@ class UploadPurchaseOrderController extends Controller
      * @param  string  $id
      * @return JsonResponse
      */
-    public function destroy(string $id): JsonResponse
+    public function destroy(Request $request, string $id): JsonResponse
     {
         abort_unless((string) auth()->user()->role === '0', 403);
-        $filter['po_number'] = explode('|', $id)[0] ?? '';
-        $filter['client_id'] = explode('|', $id)[1] ?? '';
-        $filter['po_date'] = explode('|', $id)[2] ?? '';
+        if ($id === 'withdraw') {
+            $filter = $request->validate([
+                'po_number' => 'required|string', 'client_id' => 'required|string', 'po_date' => 'required|date',
+            ]);
+        } else {
+            $filter['po_number'] = explode('|', $id)[0] ?? '';
+            $filter['client_id'] = explode('|', $id)[1] ?? '';
+            $filter['po_date'] = explode('|', $id)[2] ?? '';
+        }
 
         DB::transaction(function () use ($filter) {
             $order = DB::table('tpo_header')
@@ -651,6 +704,28 @@ class UploadPurchaseOrderController extends Controller
             $collect_exists_data = collect($data_excel['exists'])->collapse()->all();
             $collect_new_data = collect($data_excel['new'])->collapse()->all();
             DB::beginTransaction();
+            DB::table('tpo_number_lock')->where('id', 1)->lockForUpdate()->firstOrFail();
+            $incoming = collect($data_excel)->flatMap(fn ($sheets) => collect($sheets)->collapse())->values();
+            $numbers = $incoming->pluck('noPo')->unique()->sort()->values()->all();
+            $existingOrders = DB::table('tpo_header')->whereIn('po_number', $numbers)
+                ->orderBy('po_number')->lockForUpdate()->get()->groupBy('po_number');
+            foreach ($incoming->groupBy('noPo') as $number => $rows) {
+                $orders = $existingOrders->get($number, collect());
+                if ($orders->count() > 1 || $rows->pluck('clientId')->unique()->count() > 1
+                    || $rows->pluck('tglPo')->unique()->count() > 1
+                    || ($orders->isNotEmpty() && ($orders->first()->client_id !== $rows->first()['clientId']
+                        || $orders->first()->po_date !== $rows->first()['tglPo']))) {
+                    DB::rollBack();
+                    return response()->json(['message' => 'Nomor PO sudah digunakan untuk PO lain: '.$number], 409);
+                }
+                if (DB::table('tpo_revision')->where('po_number', $number)->exists()) {
+                    DB::rollBack();
+                    return response()->json(['message' => 'PO memiliki revisi yang menunggu approval: '.$number], 409);
+                }
+            }
+            $collect_exists_data = $incoming->filter(fn ($row) => $existingOrders->has($row['noPo']) && (string) $existingOrders[$row['noPo']]->first()->status === '1')->all();
+            $collect_new_data = $incoming->filter(fn ($row) => !$existingOrders->has($row['noPo']))->all();
+            $data_excel['notexists'] = [$incoming->filter(fn ($row) => $existingOrders->has($row['noPo']) && (string) $existingOrders[$row['noPo']]->first()->status !== '1')->values()->all()];
             $bookIds = collect($collect_exists_data)->merge($collect_new_data)->pluck('bookId')->unique()->sort()->values()->all();
             $books = DB::table('tbook')->whereIn('book_id', $bookIds)->orderBy('book_id')->lockForUpdate()->get();
             $unavailable = $books->filter(fn ($book) => !$book->is_available || $book->is_editing)->pluck('book_id')->all();

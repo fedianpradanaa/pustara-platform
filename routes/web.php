@@ -127,6 +127,8 @@ Route::middleware(['auth', 'verified'])->group(function () {
             Route::prefix('transactions')->namespace('Transactions')->group(function() {
                 Route::get('book-mapping', 'BookMappingController@index');
                 Route::post('book-mapping', 'BookMappingController@store');
+                Route::get('book-mapping/order', 'BookMappingController@showOrder');
+                Route::put('book-mapping/order', 'BookMappingController@updateOrder');
                 Route::apiResource('approval-books', ApprovalBooksController::class);
                 Route::prefix('approval-books')->group(function() {
                     Route::post('reject', 'ApprovalBooksController@reject');

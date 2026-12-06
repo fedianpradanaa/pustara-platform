@@ -94,7 +94,7 @@ class ReportPODetailDataExport implements WithCustomStartCell, WithEvents
                 $event->sheet->setCellValue('A11', 'NPWP');
                 $event->sheet->setCellValue('B11', ': '.$npwp);
                 $event->sheet->setCellValue('A13', 'Status');
-                $event->sheet->setCellValue('B13', ': '.($filter->status == '4' ? 'Lunas' : 'Belum Lunas'));
+                $event->sheet->setCellValue('B13', ': '.(($filter->po_type ?? null) == '2' ? 'Hibah dikirim' : ($filter->status == '4' ? 'Lunas' : 'Belum Lunas')));
                     
 
                 $event->sheet->getColumnDimension('A')->setWidth(18);
@@ -107,6 +107,7 @@ class ReportPODetailDataExport implements WithCustomStartCell, WithEvents
                 $event->sheet->getColumnDimension('H')->setWidth(20);
                 $event->sheet->getColumnDimension('I')->setWidth(20);
                 $event->sheet->getColumnDimension('J')->setWidth(20);
+                $event->sheet->getColumnDimension('K')->setWidth(20);
 
                 $event->sheet->setCellValue('A15', 'No.');
                 $event->sheet->setCellValue('B15', 'Judul');
@@ -118,9 +119,10 @@ class ReportPODetailDataExport implements WithCustomStartCell, WithEvents
                 $event->sheet->setCellValue('H15', 'Netto ('.$filter->persentase_supplier.'%)');
                 $event->sheet->setCellValue('I15', 'Total Harga');
                 $event->sheet->setCellValue('J15', 'Total Netto ('.$filter->persentase_supplier.'%)');
+                $event->sheet->setCellValue('K15', 'Tipe Buku');
 
                 $event->sheet
-                    ->styleCells('A15:J15', [
+                    ->styleCells('A15:K15', [
                         'font' => [
                             'bold' => true
                         ],
@@ -167,6 +169,7 @@ class ReportPODetailDataExport implements WithCustomStartCell, WithEvents
                         'c.title as book_name',
                         'b.qty as qty',
                         'b.sellprice as sellprice',
+                        DB::raw('COALESCE(b.po_type, a.po_type) as detail_type'),
                         'c.cover as cover',
                         'c.isbn as isbn',
                         'c.writer as writer',
@@ -254,6 +257,7 @@ class ReportPODetailDataExport implements WithCustomStartCell, WithEvents
                     $event->sheet->setCellValue('H'. $row_cell, $nett);
                     $event->sheet->setCellValue('I'. $row_cell, $tgross);
                     $event->sheet->setCellValue('J'. $row_cell, $tnett);
+                    $event->sheet->setCellValue('K'. $row_cell, $value->detail_type == '2' ? 'Hibah' : 'Penjualan');
 
                     $total_gross += $tgross;
                     $total_nett += $tnett;
@@ -268,7 +272,7 @@ class ReportPODetailDataExport implements WithCustomStartCell, WithEvents
                 $last_row = $row_cell == 2 ? 7 : $row_cell - 1;
 
                 $event->sheet
-                    ->styleCells('A15:J'.$last_row, [
+                    ->styleCells('A15:K'.$last_row, [
                         'borders' => [
                             'allBorders' => [
                                 'borderStyle' => \PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN,

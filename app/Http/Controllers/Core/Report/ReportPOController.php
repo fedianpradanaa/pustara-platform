@@ -70,6 +70,7 @@ class ReportPOController extends Controller
                     'a.book_id as book_id',
                     'a.qty as qty',
                     'a.sellprice as sellprice',
+                    'a.po_type as detail_type',
                     'c.status as status',
                     'c.payment_image as payment_image'
                 )
@@ -91,7 +92,7 @@ class ReportPOController extends Controller
                     'c.supplier_name as supplier_name',
                     'a.po_number as po_number',
                     'a.po_date as po_date',
-                    'a.po_type as po_type',
+                    DB::raw("CASE WHEN MAX(CASE WHEN COALESCE(c.detail_type, a.po_type) = '1' THEN 1 ELSE 0 END) = 1 THEN '1' ELSE '2' END as po_type"),
                     DB::raw('sum(c.sellprice * c.qty) as po_amount'),
                     'a.po_discount as po_discount',
                     'a.persentase_supplier as persentase_supplier',
@@ -209,6 +210,7 @@ class ReportPOController extends Controller
                             'c.title as book_name',
                             'b.qty as qty',
                             'b.sellprice as sellprice',
+                            DB::raw('COALESCE(b.po_type, a.po_type) as detail_type'),
                             'c.cover as cover',
                             'c.isbn as isbn',
                             'c.writer as writer',
@@ -263,6 +265,7 @@ class ReportPOController extends Controller
                                 'book_id' => $value->book_id,
                                 'book_name' => $value->book_name,
                                 'qty' => $value->qty,
+                                'po_type' => $value->detail_type,
                                 'sellprice' => number_format($value->sellprice, 0, 2),
                                 'isbn' => $value->isbn,
                                 'writer' => $value->writer,
